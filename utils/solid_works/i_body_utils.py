@@ -4,6 +4,8 @@ from enum import Enum
 from typing import TypeAlias, List, Tuple, Protocol, Optional
 from pyswx.api.sldworks.interfaces import IBody2
 
+import utils
+
 __all__ = [
     'is_two_body_equal',
     'get_equal_bodies_groups',

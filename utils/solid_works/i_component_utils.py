@@ -124,6 +124,7 @@ def detect_root_body_in_component(component: IComponent2, body: IBody2) -> IBody
         for root_body in root_bodies:
             if i_body_utils.is_two_body_equal(root_body, body):
                 return root_body
+        raise Exception(f"no body with name '{body.name}' among available bodies: {[body.name for body in root_bodies]}")
     except Exception as error:
         raise Exception(f"cannot detect root-body in component-'{component.name2}' by reference-body-'{body.name}': {error}")
 
