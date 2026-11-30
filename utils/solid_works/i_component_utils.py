@@ -6,6 +6,8 @@ from pyswx.api.swconst.enumerations import SWBodyFolderFeatureTypE, SWBodyTypeE,
 from .i_model_doc_utils import ValidModelName, validate_and_parse_model_name
 from . import i_feature_utils, i_body_utils
 
+import utils
+
 __all__ = [
     'ValidComponentName',
     'validate_and_parse_component_name',
@@ -70,9 +72,15 @@ def get_solid_body_folders_in_component(component: IComponent2, use_cache: bool 
 
     def get_first_feature(component: IComponent2) -> IFeature:
         """Head of the FeatureManager tree that actually contains SolidBodyFolder nodes"""
-        model = component.get_model_doc2()
-        if model is not None and model.get_type() == SWDocumentTypesE.SW_DOC_PART and component.get_parent() is None:
-            return model.first_feature
+        referenced_configuration = component.referenced_configuration
+        referenced_model = component.get_model_doc2()
+        configuration_manager = referenced_model.configuration_manager
+        active_configuration_name = configuration_manager.active_configuration.name
+        if referenced_configuration and active_configuration_name != referenced_configuration:
+            assert referenced_model.show_configuration2(referenced_configuration)
+            utils.logger.warning.log_line(f"change active configuration of model from '{active_configuration_name}' to '{referenced_configuration}'")
+        if referenced_model is not None and referenced_model.get_type() == SWDocumentTypesE.SW_DOC_PART and component.get_parent() is None:
+            return referenced_model.first_feature
         return component.first_feature
 
     if not hasattr(get_solid_body_folders_in_component, 'component_folders_cache'):
@@ -102,8 +110,18 @@ def detect_folder_for_body_in_component(component: IComponent2, body: IBody2, us
                     return folder
                 else:
                     raise Exception(f"body '{body.name}' is found in unexpected folder: folder's type is {folder_type}, name is '{folder.name}'")
-    raise Exception(
-        f"cannot detect folder for the body '{body.name}' in the component '{component.name2}': list of component's folders is {[folder.get_feature().name for folder in folders]}")
+    # exception
+    folders_info = []
+    for folder in folders:
+        bodies_names = [b.name for b in folder.get_bodies()]
+        folders_info.append(f"  - {folder.get_feature().name}: {bodies_names}")
+
+    details = "\n".join(folders_info) if folders_info else "  (no folders found)"
+
+    raise ValueError(f"Cannot detect folder for the body '{body.name}' "
+                     f"in the component '{component.name2} ({component.referenced_configuration})'.\n"
+                     f"Component's folders and their bodies:\n"
+                     f"{details}")
 
 
 def detect_root_body_in_component(component: IComponent2, body: IBody2) -> IBody2:
@@ -175,11 +193,20 @@ class FaceWithLargestSurfaceOnSheetBodyDetecter(IFaceDetectionProtocol):
         return s_1st[2]
 
 
+import time
+import pathlib
+from typing import Optional
+
+
 def save_body_from_component_like_dxf(component: IComponent2,
                                       body: IBody2,
                                       dxf_save_path: pathlib.Path,
-                                      target_face_detecter: IFaceDetectionProtocol = FaceWithLargestSurfaceOnSheetBodyDetecter()):
-    """Export a single body from a component as DXF"""
+                                      target_face_detector: Optional[IFaceDetectionProtocol] = None,
+                                      max_attempts: int = 5,
+                                      retry_delay: float = 0.2) -> None:
+    """Export a single body from a component as DXF with retry logic."""
+    if target_face_detector is None:
+        target_face_detector = FaceWithLargestSurfaceOnSheetBodyDetecter()
 
     try:
         dxf_save_path.parent.mkdir(parents=True, exist_ok=True)
@@ -187,12 +214,34 @@ def save_body_from_component_like_dxf(component: IComponent2,
         root_model = component.get_model_doc2()
         root_body = detect_root_body_in_component(component, body)
         root_model.clear_selection2(True)
-        target_face = target_face_detecter(root_body.get_faces())
+        target_face = target_face_detector(root_body.get_faces())
 
-        root_model.clear_selection2(True)
-        if not target_face.select_4(False, root_model.selection_manager.create_select_data()):
-            raise Exception('cannot select target face')
-        if not root_model.export_to_DXF(dxf_save_path):
-            raise Exception('export error')
+        last_error: Optional[Exception] = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                root_model.clear_selection2(True)
+                select_data = root_model.selection_manager.create_select_data()
+
+                if not target_face.select_4(False, select_data):
+                    raise RuntimeError("Cannot select target face")
+
+                # Приводим Path к str, так как SolidWorks API ожидает строку, а не объект Path
+                if not root_model.export_to_DXF(dxf_save_path):
+                    raise RuntimeError("SolidWorks export_to_DXF returned False")
+
+                # Проверяем, что файл физически появился на диске
+                if not dxf_save_path.exists():
+                    raise RuntimeError("DXF file was not created on disk")
+
+                return  # Успешный экспорт — выходим из функции
+
+            except Exception as attempt_error:
+                last_error = attempt_error
+                if attempt < max_attempts:
+                    time.sleep(retry_delay)
+
+        raise RuntimeError(f"Failed after {max_attempts} attempts. Last error: {last_error}")
+
     except Exception as error:
-        raise Exception(f"cannot save '{body.name}'-body in DFX file '{dxf_save_path}': {error}")
+        raise Exception(f"Cannot save '{body.name}' body to DXF file '{dxf_save_path}':\n"
+                        f"  Reason: {error}") from error
