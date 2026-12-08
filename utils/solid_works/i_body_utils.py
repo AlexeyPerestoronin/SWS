@@ -19,12 +19,63 @@ __all__ = [
 ]
 
 
+from typing import Any  # Замените на IMathTransform, если у вас импортированы типы
+
+
+def _is_rigid_rotation(transform: Any) -> bool:
+    """
+    Проверяет, является ли преобразование чистым поворотом/переносом (без зеркалирования).
+    Вычисляет детерминант подматрицы вращения 3x3:
+      +1 -> чистый поворот (правая тройка векторов сохраняется)
+      -1 -> присутствует зеркальное отражение (инверсия осей)
+    """
+
+    # В зависимости от Python-враппера SolidWorks API свойство может называться
+    # array_data (snake_case) или ArrayData (стандартный COM/pywin32).
+    # Также в некоторых обертках это метод, а не свойство.
+    raw_data = getattr(transform, "array_data", None) or getattr(
+        transform, "ArrayData", None
+    )
+    m = raw_data() if callable(raw_data) else raw_data
+
+    # Матрица трансформации SolidWorks всегда содержит 16 элементов:
+    # индексы 0..8   — матрица поворота/отражения 3x3
+    # индексы 9..11  — вектор переноса (X, Y, Z)
+    # индекс  12     — коэффициент масштабирования
+    # индексы 13..15 — служебные элементы (обычно 0, 0, 0)
+    if not m or len(m) < 9:
+        return False
+
+    # Раскладываем первые 9 элементов по строкам матрицы 3x3 для наглядности:
+    # | m[0]  m[1]  m[2] |  <- ось X
+    # | m[3]  m[4]  m[5] |  <- ось Y
+    # | m[6]  m[7]  m[8] |  <- ось Z
+    det = (
+        m[0] * (m[4] * m[8] - m[5] * m[7])
+        - m[1] * (m[3] * m[8] - m[5] * m[6])
+        + m[2] * (m[3] * m[7] - m[4] * m[6])
+    )
+
+    # Для ортогональной матрицы без масштабирования детерминант равен строго +1 или -1.
+    # Используем порог > 0 (или > 0.5), чтобы избежать ошибок округления float.
+    return det > 0.5
+
+
 def is_two_body_equal(body1: IBody2, body2: IBody2) -> bool:
     """
-    Checking two bodies if their are equal (fully geometrical coincidence).
+    Checking two bodies if they are equal (fully geometrical coincidence without mirroring).
     """
-    (result, _) = body1.get_coincidence_transform_2(body2)
-    return result
+    result, transform = body1.get_coincidence_transform_2(body2)
+
+    # Если геометрического совпадения нет вообще, сразу возвращаем False,
+    # не тратя время на проверку матрицы
+    if not result:
+        return False
+
+    if result and transform:
+        return _is_rigid_rotation(transform)
+
+    return True
 
 
 def get_equal_bodies_groups(bodies: List[IBody2]) -> List[List[IBody2]]:

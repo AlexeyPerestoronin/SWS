@@ -13,7 +13,9 @@
             "cwd": "${workspaceFolder}",
             "args": [
                 //"projects.monopoly.prepare-organizers-doc"
-                "projects.kinematic-workbench-v4.make-doc"
+                "export.step",
+                "--path",
+                "C:/MyLife/SWP/Projects/КВАРТИРА/Крючок настенный универсальный/Крючок-Настенный-Универсальный-T3.SLDPRT",
             ],
         },
         // "projects.casket.prepare-metal-manufacturing-doc"
